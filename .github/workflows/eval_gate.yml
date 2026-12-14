@@ -1,0 +1,91 @@
+name: Eval Gate
+
+on:
+  pull_request:
+    branches: [main]
+
+# Least privilege: read the code, write PR comments. Nothing else.
+permissions:
+  contents: read
+  pull-requests: write
+
+# A newer push to the same PR cancels the older run, so comments never race.
+concurrency:
+  group: eval-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run unit tests
+        run: pytest -q
+
+      # The API key exists only in this one step's environment. It is never echoed,
+      # and the harness redacts key-like strings from anything it prints or comments.
+      - name: Run eval harness
+        id: eval
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          EVAL_BACKEND: ${{ secrets.OPENAI_API_KEY && 'openai' || 'offline' }}
+        run: |
+          mkdir -p reports
+          set +e
+          python -m src.harness --report eval_report.md --json reports/latest.json
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Add report to the job summary
+        if: always()
+        run: |
+          if [ -f eval_report.md ]; then cat eval_report.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report
+          path: |
+            eval_report.md
+            reports/latest.json
+          if-no-files-found: ignore
+
+      # Fork PRs get a read-only token, so this step may be refused. The job summary above still works.
+      - name: Comment on PR
+        if: always()
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- eval-gate -->';
+            const body = fs.existsSync('eval_report.md')
+              ? fs.readFileSync('eval_report.md', 'utf8')
+              : marker + '\n## 🔴 PR BLOCKED\n\nThe eval harness crashed before it wrote a report. Open the workflow run for the log.';
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+
+      - name: Fail the check if the gate was breached
+        if: steps.eval.outputs.exit_code != '0'
+        run: |
+          echo "Eval gate failed (exit code ${{ steps.eval.outputs.exit_code }})."
+          exit 1

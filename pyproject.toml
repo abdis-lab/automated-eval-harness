@@ -1,0 +1,21 @@
+[project]
+name = "automated-eval-harness"
+version = "0.1.0"
+description = "CI/CD evaluation gate for a RAG app: calibrated LLM-as-a-judge, hallucination and safety thresholds, PR comment, Streamlit dashboard."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "openai>=1.40",
+    "pydantic>=2.6,<3",
+    "pandas>=2.0",
+    "tabulate>=0.9",
+    "python-dotenv>=1.0",
+    "streamlit>=1.35",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "pyyaml>=6"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
